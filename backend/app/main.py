@@ -5,17 +5,19 @@ import uuid
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pypdf import PdfReader, apply_configuration
 from pypdf.errors import LimitReachedError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.calculations.stability import corrected_gm, estimate_drafts, estimate_gz
 from app.db import get_session
 from app.models import (
     DocumentCandidateDecisionRecord,
@@ -29,6 +31,7 @@ from app.models import (
 from app.schemas.loading import LoadingConditionCreate
 from app.schemas.tank import TankCreate, TankRead
 from app.schemas.vessel import VesselCreate, VesselRead, VesselType
+from app.services.booklet_model import build_booklet_model
 from app.services.hydrostatic_table_extractor import extract_hydrostatic_tables
 from app.services.pdf_table_extractor import extract_pdf_tables
 from app.services.vessel_document_extractor import (
@@ -344,19 +347,7 @@ def get_document_extraction_report(
     if storage_path.parent != _DOCUMENT_STORAGE.resolve() or not storage_path.is_file():
         raise HTTPException(status_code=404, detail="Оригинал документа недоступен")
     try:
-        reader = PdfReader(str(storage_path), strict=False)
-        if reader.is_encrypted:
-            try:
-                decrypted = reader.decrypt("")
-            except (ValueError, TypeError, NotImplementedError):
-                decrypted = 0
-            if not decrypted:
-                raise HTTPException(status_code=422, detail="PDF защищён паролем")
-        with apply_configuration(stream_parsing_work_maximum_count=10_000_000):
-            pages = [
-                (index + 1, page.extract_text() or "")
-                for index, page in enumerate(reader.pages)
-            ]
+        pages = _read_booklet_pages(storage_path)
         report = build_extraction_report(pages)
         report["hydrostatic_tables"] = extract_hydrostatic_tables(pages)
         report["table_analysis"] = extract_pdf_tables(storage_path, pages, candidate_offset=table_offset)
@@ -373,6 +364,144 @@ def get_document_extraction_report(
         "filename": record.original_filename,
         "sha256": record.sha256,
         "report": report,
+    }
+
+
+def _read_booklet_pages(storage_path: Path) -> list[tuple[int, str]]:
+    reader = PdfReader(str(storage_path), strict=False)
+    if reader.is_encrypted:
+        try:
+            decrypted = reader.decrypt("")
+        except (ValueError, TypeError, NotImplementedError):
+            decrypted = 0
+        if not decrypted:
+            raise HTTPException(status_code=422, detail="PDF защищён паролем")
+    with apply_configuration(stream_parsing_work_maximum_count=10_000_000):
+        return [
+            (index + 1, page.extract_text() or "")
+            for index, page in enumerate(reader.pages)
+        ]
+
+
+def _get_booklet_model(record: SourceDocumentRecord) -> dict:
+    path = (_DOCUMENT_STORAGE / record.stored_filename).resolve()
+    if path.parent != _DOCUMENT_STORAGE.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Оригинал документа недоступен")
+    try:
+        return build_booklet_model(_read_booklet_pages(path))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to read booklet model for %s", record.id)
+        raise HTTPException(status_code=422, detail="Не удалось прочитать расчётные таблицы PDF") from exc
+
+
+@app.get("/api/v1/documents/{document_id}/booklet-model", tags=["documents"])
+def get_booklet_model(
+    document_id: str,
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    document = session.get(SourceDocumentRecord, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+    return {"sha256": document.sha256, "model": _get_booklet_model(document)}
+
+
+class StabilityEstimateRequest(BaseModel):
+    document_id: str = Field(min_length=1, max_length=80)
+    reviewed_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirm_coordinate_reference: Literal[True]
+    include_booklet_lightship: bool = False
+    water: Literal["sea", "fresh"] = "sea"
+    free_surface_moment_tm: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    free_surface_source: str | None = Field(default=None, min_length=3, max_length=500)
+
+
+@app.post("/api/v1/loading-conditions/{condition_id}/stability-estimate", tags=["loading"])
+def get_stability_estimate(
+    condition_id: str,
+    request: StabilityEstimateRequest,
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    condition = session.get(LoadingConditionRecord, condition_id)
+    document = session.get(SourceDocumentRecord, request.document_id)
+    if condition is None or document is None or document.vessel_id != condition.vessel_id:
+        raise HTTPException(status_code=404, detail="Условие или судовой документ не найден")
+    if document.sha256 != request.reviewed_sha256:
+        raise HTTPException(status_code=409, detail="Сверьте актуальную версию судового документа.")
+    axes = condition.coordinate_convention or {}
+    if tuple(axes.get(f"{axis}_axis_direction") for axis in ("x", "y", "z")) != (
+        "positive_forward", "positive_starboard", "positive_up",
+    ):
+        raise HTTPException(status_code=422, detail="Укажите координаты: X в нос от AP, Y вправо, Z вверх от BL.")
+    missing = [item.item_id for item in condition.items if not item.position]
+    if missing:
+        raise HTTPException(status_code=422, detail="Нет координат нагрузок: " + ", ".join(missing))
+    lightships = [item for item in condition.items if item.kind == "lightship"]
+    if len(lightships) != (0 if request.include_booklet_lightship else 1):
+        raise HTTPException(status_code=422, detail="Укажите ровно один источник массы порожнего судна.")
+    has_tanks = any(item.tank_id for item in condition.items)
+    if (has_tanks or request.free_surface_moment_tm is not None) and (
+        request.free_surface_moment_tm is None or not (request.free_surface_source or "").strip()
+    ):
+        raise HTTPException(status_code=422, detail="Нужен суммарный момент свободных поверхностей и его источник.")
+
+    model = _get_booklet_model(document)
+    if model["lbp"] is None or not model["hydrostatics"]["tables"] or model["hydrostatics"]["issues"]:
+        raise HTTPException(status_code=422, detail="Нужны однозначные LBP и полные ряды гидростатики.")
+    positions = [(item.mass_kg / 1000, item.position) for item in condition.items]
+    if request.include_booklet_lightship:
+        lightship = model["lightship"]
+        if lightship is None:
+            raise HTTPException(status_code=422, detail="Однозначную массу порожнего судна найти не удалось.")
+        positions.append((lightship["mass_t"], lightship))
+    displacement = math.fsum(mass for mass, _ in positions)
+    center = {
+        axis: math.fsum(mass * position[axis] for mass, position in positions) / displacement
+        for axis in ("x_m", "y_m", "z_m")
+    }
+    hydrostatics = [
+        dict(zip((column["key"] for column in table["columns"]), row, strict=True))
+        for table in model["hydrostatics"]["tables"]
+        for row in table["rows"]
+    ]
+    try:
+        drafts = estimate_drafts(
+            hydrostatics, displacement_t=displacement, lcg_m=center["x_m"],
+            lbp_m=model["lbp"]["value"], water=request.water,
+        )
+        gm = corrected_gm(
+            displacement_t=displacement, kg_m=center["z_m"], kmt_m=drafts["kmt_m"],
+            free_surface_moments_tm=[request.free_surface_moment_tm or 0],
+        )
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Не удалось рассчитать осадки и GM: {exc}") from exc
+    gz = None
+    gz_issue = None
+    curves = model["kn_tables"]
+    if request.water != "sea" or not model["virtual_kg_pages"] or not curves or model["kn_issues"]:
+        gz_issue = "Для GZ нужны таблицы KN, их расчётная вода и метод поправки из судовой книги."
+    else:
+        try:
+            gz = estimate_gz(
+                curves, displacement_t=displacement, trim_m=drafts["trim_by_stern_m"],
+                kg_m=center["z_m"], tcg_m=center["y_m"], corrections_m={
+                    angle: gm["fsc_m"] * math.sin(math.radians(angle)) for angle in curves[0]["angles_deg"]
+                },
+            )
+        except ValueError as exc:
+            gz_issue = str(exc)
+    return {
+        "status": "PRELIMINARY",
+        "document_id": document.id,
+        "source_sha256": document.sha256,
+        "displacement_t": displacement,
+        "center_m": center,
+        "drafts": drafts,
+        "gm": gm,
+        "gz": gz,
+        "gz_issue": gz_issue,
+        "free_surface_source": request.free_surface_source,
     }
 
 
@@ -778,3 +907,12 @@ def validate_loading_condition(
             "и остойчивости не выполнялся."
         ),
     }
+
+
+_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _FRONTEND_DIST.is_dir():
+    app.mount("/ShipLoad", StaticFiles(directory=_FRONTEND_DIST, html=True), name="shipload")
+
+    @app.get("/", include_in_schema=False)
+    def frontend_redirect() -> RedirectResponse:
+        return RedirectResponse("/ShipLoad/")

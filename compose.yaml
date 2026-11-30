@@ -1,0 +1,10 @@
+services:
+  shipload:
+    build: .
+    ports:
+      - "${SHIPLOAD_BIND:-127.0.0.1}:8000:8000"
+    volumes:
+      - shipload-data:/opt/shipload/backend/data
+
+volumes:
+  shipload-data:

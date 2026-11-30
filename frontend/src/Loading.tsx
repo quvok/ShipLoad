@@ -1,3 +1,4 @@
+import { StabilityPanel } from "./StabilityPanel";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, number, post, vesselPath, type Condition, type ConditionDetail, type Revision, type Summary, type Tank, type Vessel } from "./api";
 
@@ -102,7 +103,7 @@ export function Loading({ vessel, openTanks }: { vessel: Vessel; openTanks: () =
         {conditions?.length === 0 && <p className="muted">Условия появятся здесь после сохранения.</p>}
         {conditions?.map(item => <button key={item.id} className="file-row" aria-current={selected === item.id ? "true" : undefined}
           onClick={() => setSelected(item.id)}><span><strong>{item.name}</strong><small>Позиций: {item.item_count}</small></span></button>)}</section>
-      {selected ? <WeightResult key={selected} id={selected}/> : <section className="card card-body empty"><h3>Сводка масс</h3>
+      {selected ? <WeightResult key={selected} id={selected} vesselId={vessel.id}/> : <section className="card card-body empty"><h3>Сводка масс</h3>
         <p>Добавьте позиции загрузки, чтобы получить построчную ведомость и суммы по категориям.</p></section>}
     </div>
   </>;
@@ -202,7 +203,7 @@ function PositionFields({ id, optional }: { id: number; optional: boolean }) {
   </>;
 }
 
-function WeightResult({ id }: { id: string }) {
+function WeightResult({ id, vesselId }: { id: string; vesselId: string }) {
   const [condition, setCondition] = useState<ConditionDetail>();
   const [summary, setSummary] = useState<Summary>();
   const [error, setError] = useState("");
@@ -236,8 +237,9 @@ function WeightResult({ id }: { id: string }) {
           {summary.lightship_count !== 1 && <li>Требуется одна позиция «Судно порожнем».</li>}
           {summary.missing_positions.length > 0 && <li>Нет координат для позиций {summary.missing_positions.join(", ")}.</li>}
         </ul>}
-        <p>Расчёт осадки, дифферента и остойчивости недоступен. Нужны проверенные гидростатические данные, калибровки танков и эталонные загрузочные случаи.</p>
+        
       </div>
+      <StabilityPanel vesselId={vesselId} condition={condition}/>
     </>}
   </section>;
 }
