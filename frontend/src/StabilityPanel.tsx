@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, number, pdfLink, post, vesselPath, type ConditionDetail, type Source } from "./api";
 
 type Booklet = {
@@ -126,11 +126,59 @@ function BookletCalculation({ sourceId, condition }: { sourceId: string; conditi
       </tbody></table></div>
       <p>GM {number(result.gm.gm_uncorrected_m)} м · поправка {number(result.gm.fsc_m)} м · GM с поправкой {number(result.gm.gm_corrected_m)} м</p>
       {result.gz_issue && <p>{result.gz_issue}</p>}
-      {result.gz && <div className="table-wrap"><table><caption>Плечи GZ по углам крена</caption>
+      {result.gz && <><GzChart points={result.gz}/><div className="table-wrap"><table><caption>Плечи GZ по углам крена</caption>
         <thead><tr><th>Угол, °</th><th>GZ на правый борт, м</th><th>GZ на левый борт, м</th></tr></thead><tbody>
         {result.gz.map(point => <tr key={point.angle_deg}><td>{number(point.angle_deg)}</td>
-          <td>{number(point.gz_starboard_m)}</td><td>{number(point.gz_port_m)}</td></tr>)}</tbody></table></div>}
+          <td>{number(point.gz_starboard_m)}</td><td>{number(point.gz_port_m)}</td></tr>)}</tbody></table></div></>}
       <p>Предварительная модель. Пригодность загрузки для рейса требует расчёта на одобренном судовом приборе.</p>
     </div>}
   </>;
+}
+
+function GzChart({ points }: { points: NonNullable<Estimate["gz"]> }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx || points.length === 0) return;
+    const left = 52, right = 588, top = 13, bottom = 188;
+    const fields = ["gz_starboard_m", "gz_port_m"] as const;
+    const values = points.flatMap(point => fields.map(field => point[field]));
+    const minimum = Math.min(0, ...values);
+    const maximum = Math.max(0.1, ...values);
+    const maxAngle = Math.max(1, ...points.map(point => point.angle_deg));
+    const x = (angle: number) => left + (right - left) * angle / maxAngle;
+    const y = (gz: number) => bottom - (bottom - top) * (gz - minimum) / (maximum - minimum);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = "13px system-ui";
+    ctx.fillStyle = "#44515b";
+    ctx.strokeStyle = "#a0aab2";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(left, top);
+    ctx.lineTo(left, bottom);
+    ctx.moveTo(left, y(0));
+    ctx.lineTo(right, y(0));
+    ctx.stroke();
+    ctx.fillText("GZ, м", 2, 12);
+    ctx.fillText("Крен, °", 531, 213);
+    ctx.fillText(number(maximum, 2), 4, top + 13);
+    ctx.fillText(number(minimum, 2), 4, bottom);
+    ctx.fillText(number(maxAngle), right - 21, bottom + 14);
+    fields.forEach((field, index) => {
+      ctx.strokeStyle = index === 0 ? "#02766b" : "#ac471b";
+      ctx.setLineDash(index === 0 ? [] : [6, 4]);
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      for (const [i, point] of points.entries()) {
+        if (i === 0) ctx.moveTo(x(point.angle_deg), y(point[field]));
+        else ctx.lineTo(x(point.angle_deg), y(point[field]));
+      }
+      ctx.stroke();
+    });
+  }, [points]);
+  return <figure style={{ margin: "1rem 0" }}>
+    <canvas ref={ref} width={610} height={220} style={{ width: "100%", maxWidth: 610 }} aria-hidden="true"/>
+    <figcaption>Правый борт — сплошная линия, левый — пунктир. Значения приведены в таблице.</figcaption>
+  </figure>;
 }

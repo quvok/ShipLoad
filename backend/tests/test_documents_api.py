@@ -251,3 +251,53 @@ def test_document_first_import_is_atomic_and_creates_draft(tmp_path, monkeypatch
     assert vessel["loa_m"] is None
     assert document["vessel_id"] == vessel["id"]
     assert client.get(f"/api/v1/documents/{document['id']}/file").content == _blank_pdf()
+
+
+def test_stability_estimate_requires_reviewed_source_and_matches_reference(tmp_path, monkeypatch):
+    from test_stability import _HYDRO, _KN, _LIGHTSHIP
+
+    monkeypatch.setattr("app.main._DOCUMENT_STORAGE", tmp_path)
+    created = client.post("/api/v1/vessels", json=vessel_payload())
+    assert created.status_code == 201
+    vessel_id = created.json()["id"]
+    uploaded = client.post(
+        f"/api/v1/vessels/{vessel_id}/documents",
+        files={"file": ("tanker.pdf", _blank_pdf(), "application/pdf")},
+        data={"document_type": "stability_booklet"},
+    )
+    assert uploaded.status_code == 201
+    document = uploaded.json()
+    monkeypatch.setattr("app.main._read_booklet_pages", lambda _: [
+        (2, "Length Between Perpendiculars : 283.100 m"), (88, _HYDRO),
+        (115, _KN), (165, _LIGHTSHIP), (154, "GZ = KN - (KG + GGo) x sin A"),
+    ])
+    reference = client.get(f"/api/v1/documents/{document['id']}/booklet-model")
+    assert reference.status_code == 200
+    assert reference.json()["model"]["lightship"]["page"] == 165
+    condition = client.post("/api/v1/loading-conditions", json={
+        "vessel_id": vessel_id, "name": "Контрольное условие", "vessel_data_revision": "draft",
+        "items": [{
+            "item_id": "load", "description": "Суммарная загрузка", "kind": "cargo", "mass_kg": 77506100,
+            "source_reference": "Booklet p. 149",
+            "position": {
+                "x_m": 156.799, "y_m": 0, "z_m": 17, "position_source": "Booklet p. 149 + test assumptions",
+            },
+        }],
+    })
+    assert condition.status_code == 201
+    url = f"/api/v1/loading-conditions/{condition.json()['id']}/stability-estimate"
+    payload = {
+        "document_id": document["id"], "reviewed_sha256": "0" * 64,
+        "confirm_coordinate_reference": True, "include_booklet_lightship": True,
+        "booklet_tcg_positive": "port", "water": "sea",
+    }
+    assert client.post(url, json=payload).status_code == 409
+    payload["reviewed_sha256"] = document["sha256"]
+    result = client.post(url, json=payload)
+    assert result.status_code == 200, result.text
+    summary = result.json()
+    assert abs(summary["displacement_t"] - 124593.3) < 0.001
+    assert abs(summary["drafts"]["fore_extreme_m"] - 11.575) < 0.001
+    assert abs(summary["drafts"]["aft_extreme_m"] - 11.576) < 0.001
+    assert summary["center_m"]["y_m"] > 0
+    assert summary["gz"] is None and summary["gz_issue"]
