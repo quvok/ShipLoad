@@ -68,3 +68,15 @@ def test_gm_gz_with_documented_free_surfaces_and_no_extrapolation():
     with pytest.raises(ValueError, match="Дифферент"):
         estimate_gz(curves, displacement_t=125000, trim_m=1, kg_m=16, tcg_m=0,
                     corrections_m={0.1: 0, 30.0: 0})
+
+
+def test_nominal_ballast_tank_candidate_keeps_original_tcg_sign():
+    text = """WATER BALLAST TANKS (S.G=1.025)
+FWD DEEP W.B.TK(P) 137 - 161 2127.1 2180.3 263.115 8.473 14.471 5448
+FWD DEEP W.B.TK(S) 137 - 161 2133.0 2186.3 263.090 -8.458 14.439 5448
+TOTAL - 71510.8 73298.3 162.150 -0.004 10.668 332788
+"""
+    tanks = build_booklet_model([(10, text)])["tanks"]
+    assert len(tanks) == 2
+    assert tanks[0]["kind"] == "ballast" and tanks[0]["nominal_capacity_m3"] == 2127.1
+    assert [row["full_y_in_book_m"] for row in tanks] == [8.473, -8.458]

@@ -1,3 +1,4 @@
+import { BookletTanks } from "./BookletTanks";
 import { StabilityPanel } from "./StabilityPanel";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, number, post, vesselPath, type Condition, type ConditionDetail, type Revision, type Summary, type Tank, type Vessel } from "./api";
@@ -52,6 +53,7 @@ export function Tanks({ vessel }: { vessel: Vessel }) {
   return <div className="split-grid">
     <section className="card card-body">
       <h2>Реестр танков</h2>
+      <BookletTanks vesselId={vessel.id} registered={tanks ?? []} onAdded={tank => setTanks(current => [...(current ?? []), tank])}/>
       {tanks?.length === 0 && <p className="muted">Добавьте танк, чтобы выбрать его при заполнении балласта, топлива или запасов воды.</p>}
       {!tanks && !error && <p className="muted" role="status">Загружаем данные…</p>}
       {tanks?.map(tank => <article className="history-row" key={tank.id}><div><strong>{tank.tank_code} · {tank.name}</strong>

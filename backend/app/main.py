@@ -412,6 +412,7 @@ class StabilityEstimateRequest(BaseModel):
     reviewed_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     confirm_coordinate_reference: Literal[True]
     include_booklet_lightship: bool = False
+    booklet_tcg_positive: Literal["port", "starboard"] | None = None
     water: Literal["sea", "fresh"] = "sea"
     free_surface_moment_tm: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     free_surface_source: str | None = Field(default=None, min_length=3, max_length=500)
@@ -452,9 +453,12 @@ def get_stability_estimate(
     positions = [(item.mass_kg / 1000, item.position) for item in condition.items]
     if request.include_booklet_lightship:
         lightship = model["lightship"]
+        if request.booklet_tcg_positive is None:
+            raise HTTPException(status_code=422, detail="Укажите положительный борт для TCG в судовой книге.")
         if lightship is None:
             raise HTTPException(status_code=422, detail="Однозначную массу порожнего судна найти не удалось.")
-        positions.append((lightship["mass_t"], lightship))
+        sign = -1 if request.booklet_tcg_positive == "port" else 1
+        positions.append((lightship["mass_t"], {**lightship, "y_m": sign * lightship["y_m"]}))
     displacement = math.fsum(mass for mass, _ in positions)
     center = {
         axis: math.fsum(mass * position[axis] for mass, position in positions) / displacement

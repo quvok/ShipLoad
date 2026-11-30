@@ -74,6 +74,7 @@ function BookletCalculation({ sourceId, condition }: { sourceId: string; conditi
         document_id: sourceId, reviewed_sha256: booklet.sha256,
         confirm_coordinate_reference: form.get("reference") === "on",
         include_booklet_lightship: !hasLightship && form.get("lightship") === "on",
+        booklet_tcg_positive: form.get("booklet_tcg") || null,
         water: form.get("water"),
         free_surface_moment_tm: rawMoment === "" ? null : Number(rawMoment),
         free_surface_source: String(form.get("fsm_source") ?? "").trim() || null,
@@ -100,11 +101,16 @@ function BookletCalculation({ sourceId, condition }: { sourceId: string; conditi
       <form onSubmit={calculate} onChange={() => setResult(undefined)}>
         <label className="reviewer">Вода<select name="water" defaultValue="sea"><option value="sea">Морская (по таблице S.W.)</option>
           <option value="fresh">Пресная (по таблице F.W.)</option></select></label>
-        {!hasLightship && model.lightship && <label className="check"><input type="checkbox" name="lightship" required/>Добавить сверенную массу и координаты порожнего судна из PDF</label>}
-        {hasTanks && <div className="form-grid">
-          <label>Суммарный момент свободных поверхностей, т·м<input name="fsm" type="number" min="0" step="any" required/></label>
-          <label>Источник момента<input name="fsm_source" required minLength={3} maxLength={500}/></label>
-        </div>}
+        {!hasLightship && model.lightship && <>
+          <label className="check"><input type="checkbox" name="lightship" required/>Добавить сверенную массу и координаты порожнего судна из PDF</label>
+          <label className="reviewer">Положительное направление TCG в PDF<select name="booklet_tcg" defaultValue="" required>
+            <option value="">Выберите по данным судовой книги</option><option value="port">На левый борт</option>
+            <option value="starboard">На правый борт</option></select></label>
+        </>}
+        <div className="form-grid">
+          <label>Суммарный момент свободных поверхностей, т·м<input name="fsm" type="number" min="0" step="any" required={hasTanks}/></label>
+          <label>Источник момента<input name="fsm_source" required={hasTanks} minLength={3} maxLength={500}/></label>
+        </div>
         <label className="check"><input type="checkbox" name="reference" required/>
           Сверил исходные данные. X задан в нос от AP, Y вправо, Z вверх от BL.</label>
         <button type="submit" className="button primary" disabled={busy || !model.lbp || !model.hydrostatics.row_count}>

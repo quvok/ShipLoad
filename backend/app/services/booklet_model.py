@@ -7,10 +7,10 @@ from app.services.hydrostatic_table_extractor import extract_hydrostatic_tables
 from app.services.vessel_document_extractor import extract_principal_particulars
 
 _NUMBER = r"[+-]?\d+(?:\.\d+)?"
-_KN_TRIM = re.compile(rf"THE KN TABLE APPLIES FOR TRIM\s*=\s*({_NUMBER})\s*M", re.I)
-_KN_ANGLES = re.compile(r"^\s*DISPL\s*\|\s*(.+)$", re.M | re.I)
-_KN_ROW = re.compile(rf"^\s*({_NUMBER})\s*\|\s*(.+)$", re.M)
-_LIGHTSHIP = re.compile(r"^\s*LIGHTSHIP\s+" + r"\s+".join([rf"({_NUMBER})"] * 7) + r"\s*$", re.M | re.I)
+_KN_TRIM = re.compile(rf"THE KN TABLE APPLIES FOR TRIM\s*=\s*({_NUMBER})\s*M", re.IGNORECASE)
+_KN_ANGLES = re.compile(r"^\s*DISPL\s*\|\s*(.+)$", re.MULTILINE | re.IGNORECASE)
+_KN_ROW = re.compile(rf"^\s*({_NUMBER})\s*\|\s*(.+)$", re.MULTILINE)
+_LIGHTSHIP = re.compile(r"^\s*LIGHTSHIP\s+" + r"\s+".join([rf"({_NUMBER})"] * 7) + r"\s*$", re.MULTILINE | re.IGNORECASE)
 
 
 def _numbers(line):
@@ -40,6 +40,42 @@ def _kn_table(page, text, trim):
     return {"page": page, "trim_m": trim, "angles_deg": angles, "rows": rows}
 
 
+_TANK_SECTIONS = {
+    "WATER BALLAST TANKS": "ballast",
+    "FRESH WATER TANKS": "fresh_water",
+    "HEAVY FUEL OIL TANKS": "fuel_oil",
+    "DIESEL OIL TANKS": "diesel_oil",
+    "MARINE DIESEL OIL TANKS": "diesel_oil",
+    "LUBRICATING OIL TANKS": "lubricating_oil",
+}
+_TANK_LINE = re.compile(
+    r"^(.+?)\s+(-?\d+)\s+-\s+(-?\d+)\s+"
+    + r"\s+".join([rf"({_NUMBER})"] * 6)
+    + r"\s*$"
+)
+
+
+def _tank_candidates(page, text):
+    candidates = []
+    kind = None
+    for line in text.splitlines():
+        value = line.strip()
+        uppercase = value.upper()
+        if "TANKS" in uppercase and not _TANK_LINE.fullmatch(value):
+            kind = next((kind for label, kind in _TANK_SECTIONS.items() if uppercase.startswith(label)), None)
+        match = _TANK_LINE.fullmatch(value) if kind else None
+        if match:
+            name, _, _, volume, _, lcg, tcg, vcg, inertia = match.groups()
+            numbers = tuple(map(float, (volume, lcg, tcg, vcg, inertia)))
+            if len(name) <= 80 and numbers[0] > 0 and numbers[4] >= 0 and all(map(isfinite, numbers)):
+                candidates.append({
+                    "page": page, "name": name, "kind": kind, "nominal_capacity_m3": numbers[0],
+                    "full_x_m": numbers[1], "full_y_in_book_m": numbers[2], "full_z_m": numbers[3],
+                    "max_inertia_m4": numbers[4],
+                })
+    return candidates
+
+
 def build_booklet_model(pages):
     hydro = extract_hydrostatic_tables(pages)
     particulars = extract_principal_particulars(pages)
@@ -49,7 +85,9 @@ def build_booklet_model(pages):
     kn_issues = []
     lightships = []
     virtual_kg_pages = []
+    tanks = []
     for page, text in pages:
+        tanks.extend(_tank_candidates(page, text))
         trim = _KN_TRIM.search(text)
         if trim:
             try:
@@ -62,7 +100,7 @@ def build_booklet_model(pages):
                 values = (mass, lcg, tcg, kg)
                 if mass > 0 and all(map(isfinite, values)):
                     lightships.append({"page": page, "mass_t": mass, "x_m": lcg, "y_m": tcg, "z_m": kg})
-        if re.search(r"GZ\s*=\s*KN\s*-\s*\(KG\s*\+\s*GGO\)", text, re.I):
+        if re.search(r"GZ\s*=\s*KN\s*-\s*\(KG\s*\+\s*GGO\)", text, re.IGNORECASE):
             virtual_kg_pages.append(page)
     return {
         "lbp": lbp,
@@ -70,5 +108,6 @@ def build_booklet_model(pages):
         "hydrostatics": hydro,
         "kn_tables": kn_tables,
         "kn_issues": kn_issues,
+        "tanks": tanks,
         "virtual_kg_pages": virtual_kg_pages,
     }
