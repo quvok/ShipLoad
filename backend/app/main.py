@@ -1,3 +1,4 @@
+import csv
 import hashlib
 import logging
 import math
@@ -805,7 +806,7 @@ def update_tank_calibration(
             request.csv_text, source=request.source.strip(), reference_density=request.reference_density,
             trim_m=request.trim_m,
         )
-    except ValueError as exc:
+    except (ValueError, csv.Error) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if len(table["source"]) < 3:
         raise HTTPException(status_code=422, detail="Укажите источник калибровки.")

@@ -304,3 +304,32 @@ def test_weight_summary_checks_mass_moments_and_missing_tank_position():
     condition["items"].pop()
     condition.pop("coordinate_convention")
     assert save_and_read()["center_m"] is None
+
+
+def test_sounding_loading_preserves_calibration_snapshot_when_table_is_replaced():
+    vessel_id = client.post("/api/v1/vessels", json=vessel_payload()).json()["id"]
+    tank = client.post(f"/api/v1/vessels/{vessel_id}/tanks", json=tank_payload()).json()
+    calibration_path = f"/api/v1/vessels/{vessel_id}/tanks/{tank['id']}/calibration"
+    table = {
+        "csv_text": "sounding_m,volume_m3,lcg_m,tcg_m,vcg_m,fsm_tm\n0.5,20,45,2,1,12\n1.5,60,46,2,1.5,24",
+        "source": "Tank book p. 38", "reference_density": 1, "trim_m": 0, "confirmed_coordinates": True,
+    }
+    loaded = client.put(calibration_path, json=table)
+    assert loaded.status_code == 200, loaded.text
+    revision = loaded.json()["calibration"]["revision"]
+    payload = loading_condition_payload(vessel_id)
+    payload["items"] = [{
+        "item_id": "wb", "description": "Ballast", "kind": "ballast", "tank_id": tank["id"],
+        "source_reference": "Measurement 12:00",
+        "sounding": {"sounding_m": 1, "density": 1.025, "trim_m": 0, "revision": revision},
+    }]
+    condition = client.post("/api/v1/loading-conditions", json=payload)
+    assert condition.status_code == 201, condition.text
+    condition_path = f"/api/v1/loading-conditions/{condition.json()['id']}"
+    table["csv_text"] = table["csv_text"].replace("1.5,60", "1.5,70")
+    assert client.put(calibration_path, json=table).status_code == 200
+    assert client.post("/api/v1/loading-conditions", json=payload).status_code == 422
+    item = client.get(condition_path).json()["items"][0]
+    assert round(item["mass_kg"], 3) == 41000
+    assert round(item["sounding_snapshot"]["fsm_tm"], 3) == 18.45
+    assert item["sounding_snapshot"]["revision"] == revision
