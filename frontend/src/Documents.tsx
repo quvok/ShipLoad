@@ -94,7 +94,6 @@ function Review({ source, reviewer, setReviewer, onReview }: {
           revision_number: result.revision_number, approved_value: result.approved_value ?? (decision === "APPROVE" ? value : null) },
       } : entry));
       onReview();
-      setAttempt(current => current + 1);
     } catch (cause) { setReviewError((cause as Error).message); }
     finally { setSaving(undefined); }
   }
@@ -142,9 +141,35 @@ function Review({ source, reviewer, setReviewer, onReview }: {
 }
 
 function ReportSections({ report, id }: { report: Report; id: string }) {
-  const tables = report.table_analysis;
+  const [moreTables, setMoreTables] = useState<NonNullable<Report["table_analysis"]>[]>([]);
+  const [tableError, setTableError] = useState("");
+  const [fetchingTables, setFetchingTables] = useState(false);
+  const initial = report.table_analysis;
+  const batches = initial ? [initial, ...moreTables] : [];
+  const tables = batches.flatMap(batch => batch.tables);
+  const pagesChecked = batches.flatMap(batch => batch.pages_checked);
+  const skipped = batches.flatMap(batch => batch.pages_skipped_complex ?? []);
+  const latest = batches.at(-1);
+  const nextOffset = latest?.next_offset;
+
+  async function loadMore(offset: number) {
+    setFetchingTables(true);
+    setTableError("");
+    try {
+      const data = await api<{ report: Report }>(`/documents/${encodeURIComponent(id)}/report?table_offset=${offset}`);
+      const result = data.report.table_analysis;
+      if (!result || result.next_offset === offset) throw new Error("Не удалось получить следующую группу страниц.");
+      setMoreTables(current => [...current, result]);
+    } catch (error) {
+      setTableError((error as Error).message);
+    } finally {
+      setFetchingTables(false);
+    }
+  }
+
   return <>
     <div className="section-title separated"><h3>Что найдено в PDF</h3></div>
+    {report.hydrostatic_tables && <HydrostaticTables data={report.hydrostatic_tables} id={id}/>}
     {Object.entries(report.sections).map(([key, section]) => <details key={key}>
       <summary>{section.label}<span>{section.evidence_count ? `Найдено: ${section.evidence_count}` :
         section.status === "OCR_REQUIRED" ? "Проверить сканы" : "Без совпадений"}</span></summary>
@@ -154,17 +179,40 @@ function ReportSections({ report, id }: { report: Report; id: string }) {
     {report.pages_without_text.length > 0 && <details><summary>Страницы без текстового слоя<span>{report.pages_without_text.length}</span></summary>
       <p className="page-links">{report.pages_without_text.map(page => <a key={page} href={pdfLink(id, page)} target="_blank" rel="noreferrer">{page}</a>)}</p>
     </details>}
-    {tables && <details><summary>Табличные фрагменты<span>{tables.tables_found}</span></summary>
-      <p>{tables.note}</p>
-      <p>Проверено страниц: {tables.pages_checked.join(", ") || "—"}</p>
-      {!!tables.pages_skipped_by_limit.length && <p>Пропущены по лимиту: {tables.pages_skipped_by_limit.join(", ")}</p>}
-      {!!tables.pages_skipped_complex?.length && <p>Сложные страницы: {tables.pages_skipped_complex.join(", ")}</p>}
-      {tables.page_errors.map((item, index) => <p key={index}>Стр. {item.page ?? "—"} · {item.error}</p>)}
-      {tables.tables.map((table, index) => <section key={index}>
+    {latest && <details><summary>Прочие табличные фрагменты<span>{tables.length}</span></summary>
+      <p>Проверено страниц: {pagesChecked.join(", ") || "—"}</p>
+      {!!latest.pages_skipped_by_limit.length && <p>Осталось проверить страниц-кандидатов: {latest.pages_skipped_by_limit.length}.</p>}
+      {!!skipped.length && <p>Пропущены сложные страницы: {skipped.join(", ")}.</p>}
+      {batches.flatMap(batch => batch.page_errors).map((item, index) => <p key={index}>Стр. {item.page ?? "—"} · {item.error}</p>)}
+      {tableError && <p className="error" role="alert">{tableError}</p>}
+      {typeof nextOffset === "number" && <p><button type="button" className="button outline" disabled={fetchingTables}
+        onClick={() => void loadMore(nextOffset)}>{fetchingTables ? "Проверяем страницы…" : "Проверить следующую группу страниц"}</button></p>}
+      {tables.map((table, index) => <section key={index}>
         <h4><a href={pdfLink(id, table.page)} target="_blank" rel="noreferrer">Стр. {table.page} ↗</a> · {table.label}</h4>
         <div className="table-wrap"><table><tbody>{table.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell || "—"}</td>)}</tr>)}</tbody></table></div>
         <p>{table.note}</p>
       </section>)}
     </details>}
   </>;
+}
+
+function HydrostaticTables({ data, id }: { data: NonNullable<Report["hydrostatic_tables"]>; id: string }) {
+  const [page, setPage] = useState(data.tables[0]?.page);
+  const table = data.tables.find(item => item.page === page);
+  return <details>
+    <summary>Гидростатические таблицы<span>{data.row_count} строк</span></summary>
+    <p>Осадки, водоизмещение и коэффициенты показаны в единицах оригинала. Сверьте значения со страницей PDF перед использованием.</p>
+    {data.issues.map(issue => <p key={issue.page}><a href={pdfLink(id, issue.page)} target="_blank" rel="noreferrer">Стр. {issue.page} ↗</a> · {issue.reason}</p>)}
+    {!table && <p>Таблицы с поддерживаемыми заголовками и текстовым слоем не найдены.</p>}
+    {table && <>
+      <label className="reviewer">Страница таблицы<select value={page} onChange={event => setPage(Number(event.target.value))}>
+        {data.tables.map(item => <option key={item.page} value={item.page}>{item.page}</option>)}</select></label>
+      <a href={pdfLink(id, table.page)} target="_blank" rel="noreferrer">Открыть страницу {table.page} ↗</a>
+      <div className="table-wrap"><table>
+        <thead><tr>{table.columns.map(column => <th key={column.key} scope="col">{column.label}</th>)}</tr></thead>
+        <tbody>{table.rows.map((row, index) => <tr key={index}>{row.map((cell, column) =>
+          <td key={table.columns[column].key}>{number(cell, 6)}</td>)}</tr>)}</tbody>
+      </table></div>
+    </>}
+  </details>;
 }

@@ -41,6 +41,7 @@ def extract_pdf_tables(
     page_texts: list[tuple[int, str]],
     *,
     max_candidate_pages: int = 40,
+    candidate_offset: int = 0,
     max_tables_per_page: int = 4,
     max_rows: int = 30,
     max_columns: int = 20,
@@ -55,8 +56,10 @@ def extract_pdf_tables(
         page_number for page_number, text in page_texts
         if text.strip() and _PAGE_HINTS.search(text)
     ]
-    selected_pages = candidates[:max_candidate_pages]
-    skipped_pages = candidates[max_candidate_pages:]
+    batch_end = candidate_offset + max_candidate_pages
+    selected_pages = candidates[candidate_offset:batch_end]
+    skipped_pages = candidates[batch_end:]
+    next_offset = batch_end if skipped_pages else None
     tables: list[dict[str, object]] = []
     page_errors: list[dict[str, object]] = []
     pages_skipped_complex: list[int] = []
@@ -68,16 +71,16 @@ def extract_pdf_tables(
             for page_number in selected_pages:
                 if page_number < 1 or page_number > page_count:
                     continue
-                page = pdf.pages[page_number - 1]
-                # Some ship PDFs contain enormous vector drawing streams (e.g. tank plans).
-                # Do not let table parsing monopolize the local API process on those pages.
-                contents = getattr(page.page_obj, "contents", []) or []
-                stream_size = sum(len(stream.get_data()) for stream in contents)
-                if stream_size > max_page_stream_bytes:
-                    pages_skipped_complex.append(page_number)
-                    continue
-                pages_checked.append(page_number)
                 try:
+                    page = pdf.pages[page_number - 1]
+                    # Some ship PDFs contain enormous vector drawing streams (e.g. tank plans).
+                    # Do not let table parsing monopolize the local API process on those pages.
+                    contents = getattr(page.page_obj, "contents", []) or []
+                    stream_size = sum(len(stream.get_data()) for stream in contents)
+                    if stream_size > max_page_stream_bytes:
+                        pages_skipped_complex.append(page_number)
+                        continue
+                    pages_checked.append(page_number)
                     found = page.extract_tables({
                         "vertical_strategy": "lines",
                         "horizontal_strategy": "lines",
@@ -118,6 +121,7 @@ def extract_pdf_tables(
             "status": "TABLE_EXTRACTION_FAILED",
             "candidate_pages": candidates,
             "pages_checked": [],
+            "next_offset": None,
             "pages_skipped_by_limit": skipped_pages,
             "pages_skipped_complex": pages_skipped_complex,
             "tables_found": 0,
@@ -129,7 +133,8 @@ def extract_pdf_tables(
     return {
         "status": "TABLE_PREVIEWS_FOUND" if tables else "NO_TABLE_PREVIEWS_FOUND",
         "candidate_pages": candidates,
-        "pages_checked": selected_pages,
+        "pages_checked": pages_checked,
+        "next_offset": next_offset,
         "pages_skipped_by_limit": skipped_pages,
         "pages_skipped_complex": pages_skipped_complex,
         "tables_found": len(tables),

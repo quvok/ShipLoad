@@ -31,8 +31,14 @@ export type Report = {
   page_count: number; pages_with_text: number; pages_without_text: number[];
   sections: Record<string, { label: string; note: string; status: string; evidence_count: number;
     evidence: { page: number; excerpt: string }[] }>;
+  hydrostatic_tables?: {
+    row_count: number;
+    issues: { page: number; reason: string }[];
+    tables: { page: number; columns: { key: string; label: string }[]; rows: number[][] }[];
+  };
   table_analysis?: {
     note: string; tables_found: number; pages_checked: number[];
+    next_offset?: number | null;
     pages_skipped_by_limit: number[]; pages_skipped_complex?: number[];
     tables: { page: number; label: string; rows: string[][]; note: string }[];
     page_errors: { page: number | null; error: string }[];

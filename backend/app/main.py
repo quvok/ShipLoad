@@ -7,7 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -29,6 +29,7 @@ from app.models import (
 from app.schemas.loading import LoadingConditionCreate
 from app.schemas.tank import TankCreate, TankRead
 from app.schemas.vessel import VesselCreate, VesselRead, VesselType
+from app.services.hydrostatic_table_extractor import extract_hydrostatic_tables
 from app.services.pdf_table_extractor import extract_pdf_tables
 from app.services.vessel_document_extractor import (
     build_extraction_report,
@@ -333,6 +334,7 @@ def download_source_document(
 def get_document_extraction_report(
     document_id: str,
     session: Annotated[Session, Depends(get_session)],
+    table_offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict[str, object]:
     """Rebuild the full-document evidence inventory from the immutable PDF original."""
     record = session.get(SourceDocumentRecord, document_id)
@@ -356,9 +358,8 @@ def get_document_extraction_report(
                 for index, page in enumerate(reader.pages)
             ]
         report = build_extraction_report(pages)
-        # Table extraction is limited to pages whose text suggests technical tables.
-        # It does not approve or normalize any cell values.
-        report["table_analysis"] = extract_pdf_tables(storage_path, pages)
+        report["hydrostatic_tables"] = extract_hydrostatic_tables(pages)
+        report["table_analysis"] = extract_pdf_tables(storage_path, pages, candidate_offset=table_offset)
     except HTTPException:
         raise
     except Exception as exc:
