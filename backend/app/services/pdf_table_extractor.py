@@ -7,7 +7,6 @@ from typing import Any
 
 import pdfplumber
 
-
 _PAGE_HINTS = re.compile(
     r"hydrostatic|L\.?\s*C\.?\s*[BF]\.?|LCB|LCF|TPC|MCT|KM\s*[=:]|tank|sounding|ullage|capacity|"
     r"displacement|deadweight|GZ|righting lever|shear force|bending moment|"
@@ -109,12 +108,12 @@ def extract_pdf_tables(
                             "rows": rows,
                             "note": "Предпросмотр извлечённой таблицы; заголовки и значения требуют сверки с оригиналом.",
                         })
-                except Exception as exc:  # one malformed page must not abort the report
+                except Exception as exc:  # noqa: BLE001 - keep other pages when a PDF page fails
                     page_errors.append({
                         "page": page_number,
                         "error": type(exc).__name__,
                     })
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - preserve the independent text report when table parsing fails
         return {
             "status": "TABLE_EXTRACTION_FAILED",
             "candidate_pages": candidates,

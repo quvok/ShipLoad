@@ -252,3 +252,55 @@ def test_create_document_first_vessel_draft_without_assumed_dimensions_or_axes()
     assert vessel["moulded_depth_m"] is None
     assert vessel["coordinate_convention"] is None
     assert vessel["data_status"] == "DRAFT"
+
+
+def test_weight_summary_checks_mass_moments_and_missing_tank_position():
+    vessel_data = {"name": "Weight reference", "vessel_type": "tanker"}
+    vessel_id = client.post("/api/v1/vessels", json=vessel_data).json()["id"]
+    tank_id = client.post(f"/api/v1/vessels/{vessel_id}/tanks", json=tank_payload()).json()["id"]
+    convention = vessel_payload()["coordinate_convention"]
+    convention["source_reference"] = "Fixture coordinate diagram, page 5"
+    condition = {
+        "vessel_id": vessel_id, "name": "Test load", "vessel_data_revision": "draft",
+        "coordinate_convention": convention, "items": [
+            {
+                "item_id": "LS", "description": "Lightship", "kind": "lightship", "mass_kg": 2_000_000,
+                "source_reference": "Lightship certificate",
+                "position": {"x_m": 5, "y_m": 0, "z_m": 4, "position_source": "Lightship certificate"},
+            },
+            {
+                "item_id": "C1", "description": "Cargo", "kind": "cargo", "mass_kg": 500_000,
+                "source_reference": "Loading sheet",
+                "position": {"x_m": -15, "y_m": -4, "z_m": 10, "position_source": "Loading plan"},
+            },
+            {
+                "item_id": "WB", "description": "Ballast", "kind": "ballast", "mass_kg": 500_000,
+                "source_reference": "Tank test case",
+                "tank_id": tank_id,
+                "position": {"x_m": 7, "y_m": 2, "z_m": 1, "position_source": "Tank calibration fixture"},
+            },
+        ],
+    }
+
+    def save_and_read():
+        saved = client.post("/api/v1/loading-conditions", json=condition)
+        assert saved.status_code == 201, saved.text
+        result = client.get(f"/api/v1/loading-conditions/{saved.json()['id']}/weight-summary")
+        assert result.status_code == 200
+        return result.json()
+
+    # In t·m: X = 10,000 - 7,500 + 3,500; Y = -2,000 + 1,000; Z = 8,000 + 5,000 + 500.
+    full = save_and_read()
+    assert full["mass_kg"] == 3_000_000
+    assert full["mass_by_kind_kg"] == {"lightship": 2_000_000, "cargo": 500_000, "ballast": 500_000}
+    assert full["center_m"] == {"x_m": 2, "y_m": -1 / 3, "z_m": 4.5}
+
+    condition["items"][-1].pop("position")
+    partial = save_and_read()
+    assert partial["mass_kg"] == full["mass_kg"]
+    assert partial["center_m"] is None
+    assert partial["missing_positions"] == ["WB"]
+
+    condition["items"].pop()
+    condition.pop("coordinate_convention")
+    assert save_and_read()["center_m"] is None

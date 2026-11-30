@@ -8,6 +8,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.vessel import CoordinateConvention
+
 PositiveMassKg = Annotated[float, Field(gt=0, le=1_000_000_000, allow_inf_nan=False)]
 CoordinateM = Annotated[float, Field(allow_inf_nan=False, ge=-10_000, le=10_000)]
 
@@ -47,14 +49,31 @@ class LoadingItemCreate(BaseModel):
 
     @model_validator(mode="after")
     def require_position_or_tank(self) -> "LoadingItemCreate":
-        if (self.position is None) == (self.tank_id is None):
+        liquids = {
+            LoadingItemKind.BALLAST, LoadingItemKind.FUEL_OIL, LoadingItemKind.DIESEL_OIL,
+            LoadingItemKind.FRESH_WATER, LoadingItemKind.LUBRICATING_OIL,
+        }
+        if self.kind in liquids:
+            if self.tank_id is None:
+                raise ValueError("Liquid consumables must reference a defined tank")
+        elif (self.position is None) == (self.tank_id is None):
             raise ValueError("Provide exactly one of position or tank_id")
-        if self.kind in {LoadingItemKind.BALLAST, LoadingItemKind.FUEL_OIL,
-                         LoadingItemKind.DIESEL_OIL, LoadingItemKind.FRESH_WATER,
-                         LoadingItemKind.LUBRICATING_OIL} and self.tank_id is None:
-            raise ValueError("Liquid consumables must reference a defined tank")
-        if self.kind == LoadingItemKind.LIGHTSHIP and self.tank_id is not None:
-            raise ValueError("Lightship must use a documented position or approved lightship model")
+        elif self.kind == LoadingItemKind.LIGHTSHIP and self.tank_id is not None:
+            raise ValueError("Lightship must use a documented position")
+        return self
+
+
+class LoadingCoordinateConvention(CoordinateConvention):
+    source_reference: str = Field(min_length=3, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_axes(self) -> "LoadingCoordinateConvention":
+        if self.x_axis_direction not in {"positive_forward", "positive_aft"}:
+            raise ValueError("X must be positive forward or aft")
+        if self.y_axis_direction not in {"positive_port", "positive_starboard"}:
+            raise ValueError("Y must be positive port or starboard")
+        if self.z_axis_direction not in {"positive_up", "positive_down"}:
+            raise ValueError("Z must be positive up or down")
         return self
 
 
@@ -66,6 +85,7 @@ class LoadingConditionCreate(BaseModel):
     vessel_data_revision: str = Field(min_length=1, max_length=80)
     items: list[LoadingItemCreate] = Field(min_length=1, max_length=2000)
     notes: str | None = Field(default=None, max_length=2000)
+    coordinate_convention: LoadingCoordinateConvention | None = None
 
     @model_validator(mode="after")
     def unique_item_ids(self) -> "LoadingConditionCreate":

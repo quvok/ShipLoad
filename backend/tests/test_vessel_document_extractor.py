@@ -51,8 +51,17 @@ def test_document_report_does_not_claim_absence_when_pages_need_ocr():
 
     report = build_extraction_report([(1, "LOA 100 m"), (2, "")])
 
-    assert report["sections"]["tanks_and_capacities"]["status"] == "OCR_REQUIRED"
+    section = report["sections"]["tanks_and_capacities"]
+    assert section["status"] == "NOT_FOUND_IN_EXTRACTED_TEXT"
+    assert "Проверьте страницы без текстового слоя" in section["note"]
     assert 2 in report["pages_without_text"]
+
+
+def test_report_marks_fully_scanned_document_for_ocr():
+    from app.services.vessel_document_extractor import build_extraction_report
+
+    report = build_extraction_report([(1, ""), (2, "")])
+    assert report["sections"]["tanks_and_capacities"]["status"] == "OCR_REQUIRED"
 
 
 def test_extracts_both_molded_spellings_from_principal_particulars():

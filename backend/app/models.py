@@ -61,6 +61,7 @@ class LoadingConditionRecord(Base):
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     vessel_data_revision: Mapped[str] = mapped_column(String(80), nullable=False)
+    coordinate_convention: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="REVIEW_REQUIRED")
     created_at: Mapped[datetime] = mapped_column(

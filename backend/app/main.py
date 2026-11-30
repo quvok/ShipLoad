@@ -28,12 +28,13 @@ from app.models import (
 )
 from app.schemas.loading import LoadingConditionCreate
 from app.schemas.tank import TankCreate, TankRead
-from app.schemas.vessel import VesselCreate, VesselRead
+from app.schemas.vessel import VesselCreate, VesselRead, VesselType
 from app.services.pdf_table_extractor import extract_pdf_tables
 from app.services.vessel_document_extractor import (
     build_extraction_report,
     extract_principal_particulars,
 )
+from app.services.weight_summary import summarize_weights
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ def status_endpoint() -> dict[str, str]:
         "project": "ShipLoad",
         "stage": "loading_condition_storage",
         "calculation_engine": "not_implemented",
+        "weight_summary": "draft",
         "operational_approval": "not_approved",
     }
 
@@ -123,6 +125,27 @@ _MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
 _ALLOWED_DOCUMENT_TYPES = {"ship_particulars", "stability_booklet", "general_arrangement", "lines_plan", "other"}
 
 
+@app.post("/api/v1/imports", status_code=status.HTTP_201_CREATED, tags=["documents"])
+async def import_vessel_from_document(
+    session: Annotated[Session, Depends(get_session)],
+    file: Annotated[UploadFile, File()],
+    name: Annotated[str, Form(max_length=120)] = "",
+    vessel_type: Annotated[VesselType, Form()] = VesselType.OTHER,
+) -> dict[str, object]:
+    """Create a vessel draft and its first source document in one transaction."""
+    draft_name = name.strip() or Path(file.filename or "").stem.strip()[:120] or "Новое судно"
+    vessel = VesselRecord(
+        id=str(uuid.uuid4()),
+        name=draft_name,
+        vessel_type=vessel_type.value,
+        data_status="DRAFT",
+    )
+    document = await _store_vessel_document(
+        vessel.id, session, file, "stability_booklet", new_vessel=vessel,
+    )
+    return {"vessel": VesselRead.model_validate(vessel), "document": document}
+
+
 @app.post(
     "/api/v1/vessels/{vessel_id}/documents",
     status_code=status.HTTP_201_CREATED,
@@ -137,6 +160,17 @@ async def upload_vessel_document(
     """Store an immutable PDF and extract traceable review candidates only."""
     if session.get(VesselRecord, vessel_id) is None:
         raise HTTPException(status_code=404, detail="Судно не найдено")
+    return await _store_vessel_document(vessel_id, session, file, document_type)
+
+
+async def _store_vessel_document(
+    vessel_id: str,
+    session: Session,
+    file: UploadFile,
+    document_type: str,
+    *,
+    new_vessel: VesselRecord | None = None,
+) -> dict[str, object]:
     if document_type not in _ALLOWED_DOCUMENT_TYPES:
         raise HTTPException(status_code=422, detail="Неизвестный тип документа")
     original_name = Path(file.filename or "document.pdf").name[:255]
@@ -209,7 +243,6 @@ async def upload_vessel_document(
     candidates = extract_principal_particulars(pages)
     has_text = any(text.strip() for _, text in pages)
     extraction_status = "TEXT_EXTRACTED" if has_text else "OCR_REQUIRED"
-    storage_path.write_bytes(content)
     record = SourceDocumentRecord(
         id=document_id,
         vessel_id=vessel_id,
@@ -223,14 +256,19 @@ async def upload_vessel_document(
         extracted_candidates=candidates,
     )
     try:
+        storage_path.write_bytes(content)
+        if new_vessel is not None:
+            session.add(new_vessel)
+            session.flush()
         session.add(record)
+        session.flush()
+        summary = _document_summary(record)
         session.commit()
-        session.refresh(record)
     except Exception:
         session.rollback()
         storage_path.unlink(missing_ok=True)
         raise
-    return _document_summary(record)
+    return summary
 
 
 def _document_summary(record: SourceDocumentRecord) -> dict[str, object]:
@@ -641,6 +679,10 @@ def create_loading_condition(
         vessel_id=condition.vessel_id,
         name=condition.name,
         vessel_data_revision=condition.vessel_data_revision,
+        coordinate_convention=(
+            condition.coordinate_convention.model_dump(mode="json")
+            if condition.coordinate_convention is not None else vessel.coordinate_convention
+        ),
         notes=condition.notes,
         status="REVIEW_REQUIRED",
     )
@@ -691,6 +733,7 @@ def get_loading_condition(
         raise HTTPException(status_code=404, detail="Загрузочное условие не найдено")
     result = _condition_summary(record)
     result["notes"] = record.notes
+    result["coordinate_convention"] = record.coordinate_convention
     result["items"] = [
         {
             "item_id": item.item_id,
@@ -704,6 +747,17 @@ def get_loading_condition(
         for item in record.items
     ]
     return result
+
+
+@app.get("/api/v1/loading-conditions/{condition_id}/weight-summary", tags=["loading"])
+def get_weight_summary(
+    condition_id: str,
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    condition = session.get(LoadingConditionRecord, condition_id)
+    if condition is None:
+        raise HTTPException(status_code=404, detail="Загрузочное условие не найдено")
+    return summarize_weights(condition.items, bool(condition.coordinate_convention))
 
 
 @app.post("/api/v1/validation/loading-condition", tags=["validation"])

@@ -229,3 +229,25 @@ def test_candidate_review_rejects_blank_reviewer_label():
         json={"decision": "APPROVE", "reviewer_label": "   "},
     )
     assert response.status_code == 422
+
+
+def test_document_first_import_is_atomic_and_creates_draft(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.main._DOCUMENT_STORAGE", tmp_path)
+    route = "/api/v1/imports"
+    failed = client.post(route, files={"file": ("broken.pdf", b"%PDF-broken", "application/pdf")})
+    assert failed.status_code == 422
+    assert client.get("/api/v1/vessels").json() == []
+    assert list(tmp_path.iterdir()) == []
+
+    valid = client.post(
+        route,
+        data={"vessel_type": "tanker"},
+        files={"file": ("Test Tanker.pdf", _blank_pdf(), "application/pdf")},
+    )
+    assert valid.status_code == 201
+    vessel, document = valid.json()["vessel"], valid.json()["document"]
+    assert vessel["name"] == "Test Tanker"
+    assert vessel["data_status"] == "DRAFT"
+    assert vessel["loa_m"] is None
+    assert document["vessel_id"] == vessel["id"]
+    assert client.get(f"/api/v1/documents/{document['id']}/file").content == _blank_pdf()
