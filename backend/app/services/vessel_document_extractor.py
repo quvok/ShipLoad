@@ -172,16 +172,23 @@ def build_extraction_report(pages: list[tuple[int, str]]) -> dict[str, object]:
             if len(evidence) >= 30:
                 break
 
+        if evidence:
+            section_status = "TEXT_EVIDENCE_FOUND"
+            note = "Найдены текстовые указатели. Их нужно сверить с оригиналом."
+        elif not text_pages and empty_pages:
+            section_status = "OCR_REQUIRED"
+            note = "Текстовый слой недоступен. Для поиска по документу нужен OCR."
+        else:
+            section_status = "NOT_FOUND_IN_EXTRACTED_TEXT"
+            note = "В текстовом слое совпадений нет. Сведения могут быть на схемах и изображениях."
+            if empty_pages:
+                note += " Проверьте страницы без текстового слоя."
         sections[key] = {
             "label": _SECTION_LABELS[key],
-            "status": "TEXT_EVIDENCE_FOUND" if evidence else "NOT_FOUND_IN_EXTRACTED_TEXT",
+            "status": section_status,
             "evidence_count": len(evidence),
             "evidence": evidence,
-            "note": (
-                "Найдены текстовые указатели. Они не являются утверждёнными параметрами."
-                if evidence else
-                "Совпадения в текстовом слое не найдены. Это не доказывает отсутствие данных на схемах или изображениях."
-            ),
+            "note": note,
         }
 
     return {

@@ -252,3 +252,84 @@ def test_create_document_first_vessel_draft_without_assumed_dimensions_or_axes()
     assert vessel["moulded_depth_m"] is None
     assert vessel["coordinate_convention"] is None
     assert vessel["data_status"] == "DRAFT"
+
+
+def test_weight_summary_checks_mass_moments_and_missing_tank_position():
+    vessel_data = {"name": "Weight reference", "vessel_type": "tanker"}
+    vessel_id = client.post("/api/v1/vessels", json=vessel_data).json()["id"]
+    tank_id = client.post(f"/api/v1/vessels/{vessel_id}/tanks", json=tank_payload()).json()["id"]
+    convention = vessel_payload()["coordinate_convention"]
+    convention["source_reference"] = "Fixture coordinate diagram, page 5"
+    condition = {
+        "vessel_id": vessel_id, "name": "Test load", "vessel_data_revision": "draft",
+        "coordinate_convention": convention, "items": [
+            {
+                "item_id": "LS", "description": "Lightship", "kind": "lightship", "mass_kg": 2_000_000,
+                "source_reference": "Lightship certificate",
+                "position": {"x_m": 5, "y_m": 0, "z_m": 4, "position_source": "Lightship certificate"},
+            },
+            {
+                "item_id": "C1", "description": "Cargo", "kind": "cargo", "mass_kg": 500_000,
+                "source_reference": "Loading sheet",
+                "position": {"x_m": -15, "y_m": -4, "z_m": 10, "position_source": "Loading plan"},
+            },
+            {
+                "item_id": "WB", "description": "Ballast", "kind": "ballast", "mass_kg": 500_000,
+                "source_reference": "Tank test case",
+                "tank_id": tank_id,
+                "position": {"x_m": 7, "y_m": 2, "z_m": 1, "position_source": "Tank calibration fixture"},
+            },
+        ],
+    }
+
+    def save_and_read():
+        saved = client.post("/api/v1/loading-conditions", json=condition)
+        assert saved.status_code == 201, saved.text
+        result = client.get(f"/api/v1/loading-conditions/{saved.json()['id']}/weight-summary")
+        assert result.status_code == 200
+        return result.json()
+
+    # In t·m: X = 10,000 - 7,500 + 3,500; Y = -2,000 + 1,000; Z = 8,000 + 5,000 + 500.
+    full = save_and_read()
+    assert full["mass_kg"] == 3_000_000
+    assert full["mass_by_kind_kg"] == {"lightship": 2_000_000, "cargo": 500_000, "ballast": 500_000}
+    assert full["center_m"] == {"x_m": 2, "y_m": -1 / 3, "z_m": 4.5}
+
+    condition["items"][-1].pop("position")
+    partial = save_and_read()
+    assert partial["mass_kg"] == full["mass_kg"]
+    assert partial["center_m"] is None
+    assert partial["missing_positions"] == ["WB"]
+
+    condition["items"].pop()
+    condition.pop("coordinate_convention")
+    assert save_and_read()["center_m"] is None
+
+
+def test_sounding_loading_preserves_calibration_snapshot_when_table_is_replaced():
+    vessel_id = client.post("/api/v1/vessels", json=vessel_payload()).json()["id"]
+    tank = client.post(f"/api/v1/vessels/{vessel_id}/tanks", json=tank_payload()).json()
+    calibration_path = f"/api/v1/vessels/{vessel_id}/tanks/{tank['id']}/calibration"
+    table = {
+        "csv_text": "sounding_m,volume_m3,lcg_m,tcg_m,vcg_m,fsm_tm\n0.5,20,45,2,1,12\n1.5,60,46,2,1.5,24",
+        "source": "Tank book p. 38", "reference_density": 1, "trim_m": 0, "confirmed_coordinates": True,
+    }
+    loaded = client.put(calibration_path, json=table)
+    assert loaded.status_code == 200, loaded.text
+    revision = loaded.json()["calibration"]["revision"]
+    payload = loading_condition_payload(vessel_id)
+    payload["items"] = [{
+        "item_id": "wb", "description": "Ballast", "kind": "ballast", "tank_id": tank["id"],
+        "source_reference": "Measurement 12:00",
+        "sounding": {"sounding_m": 1, "density": 1.025, "trim_m": 0, "revision": revision},
+    }]
+    condition = client.post("/api/v1/loading-conditions", json=payload)
+    assert condition.status_code == 201, condition.text
+    condition_path = f"/api/v1/loading-conditions/{condition.json()['id']}"
+    table["csv_text"] = table["csv_text"].replace("1.5,60", "1.5,70")
+    assert client.put(calibration_path, json=table).status_code == 200
+    assert client.post("/api/v1/loading-conditions", json=payload).status_code == 422
+    item = client.get(condition_path).json()["items"][0]
+    assert round(item["mass_kg"], 3) == 41000
+    assert round(item["sounding_snapshot"]["fsm_tm"], 3) == 18.45
+    assert item["sounding_snapshot"]["revision"] == revision

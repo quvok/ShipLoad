@@ -45,6 +45,7 @@ class TankRecord(Base):
     tank_code: Mapped[str] = mapped_column(String(80), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     tank_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    calibration: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     nominal_capacity_m3: Mapped[float | None] = mapped_column(Float, nullable=True)
     arrangement_source_reference: Mapped[str] = mapped_column(String(500), nullable=False)
     capacity_source_reference: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -61,6 +62,7 @@ class LoadingConditionRecord(Base):
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     vessel_data_revision: Mapped[str] = mapped_column(String(80), nullable=False)
+    coordinate_convention: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="REVIEW_REQUIRED")
     created_at: Mapped[datetime] = mapped_column(
@@ -91,6 +93,7 @@ class LoadingItemRecord(Base):
     position: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     tank_id: Mapped[str | None] = mapped_column(ForeignKey("tanks.id", ondelete="RESTRICT"), nullable=True)
     source_reference: Mapped[str] = mapped_column(String(500), nullable=False)
+    sounding_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     condition: Mapped[LoadingConditionRecord] = relationship(back_populates="items")
 
 
