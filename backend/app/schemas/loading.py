@@ -36,13 +36,23 @@ class WeightPosition(BaseModel):
     position_source: str = Field(min_length=3, max_length=500)
 
 
+class TankSounding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sounding_m: float = Field(ge=0, le=150, allow_inf_nan=False)
+    density: float = Field(gt=0, le=3, allow_inf_nan=False)
+    trim_m: float = Field(ge=-20, le=20, allow_inf_nan=False)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class LoadingItemCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     item_id: str = Field(min_length=1, max_length=80)
     description: str = Field(min_length=1, max_length=240)
     kind: LoadingItemKind
-    mass_kg: PositiveMassKg
+    mass_kg: PositiveMassKg | None = None
+    sounding: TankSounding | None = None
     position: WeightPosition | None = None
     tank_id: str | None = Field(default=None, min_length=1, max_length=80)
     source_reference: str = Field(min_length=3, max_length=500)
@@ -53,6 +63,11 @@ class LoadingItemCreate(BaseModel):
             LoadingItemKind.BALLAST, LoadingItemKind.FUEL_OIL, LoadingItemKind.DIESEL_OIL,
             LoadingItemKind.FRESH_WATER, LoadingItemKind.LUBRICATING_OIL,
         }
+        if self.sounding is not None:
+            if self.kind not in liquids or self.tank_id is None or self.mass_kg is not None or self.position is not None:
+                raise ValueError("Замер указывают для зарегистрированного танка без ручной массы и центра.")
+        elif self.mass_kg is None:
+            raise ValueError("Укажите массу или замер танка.")
         if self.kind in liquids:
             if self.tank_id is None:
                 raise ValueError("Liquid consumables must reference a defined tank")

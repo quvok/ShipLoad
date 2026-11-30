@@ -53,7 +53,7 @@ function BookletCalculation({ sourceId, condition }: { sourceId: string; conditi
   const [result, setResult] = useState<Estimate>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const hasTanks = condition.items.some(item => item.tank_id);
+  const needsManualFsm = condition.items.some(item => item.tank_id && !item.sounding_snapshot);
   const hasLightship = condition.items.some(item => item.kind === "lightship");
 
   async function readBooklet() {
@@ -108,8 +108,8 @@ function BookletCalculation({ sourceId, condition }: { sourceId: string; conditi
             <option value="starboard">На правый борт</option></select></label>
         </>}
         <div className="form-grid">
-          <label>Суммарный момент свободных поверхностей, т·м<input name="fsm" type="number" min="0" step="any" required={hasTanks}/></label>
-          <label>Источник момента<input name="fsm_source" required={hasTanks} minLength={3} maxLength={500}/></label>
+          <label>Момент свободных поверхностей для нагрузок без калибровки, т·м<input name="fsm" type="number" min="0" step="any" required={needsManualFsm}/></label>
+          <label>Источник момента<input name="fsm_source" required={needsManualFsm} minLength={3} maxLength={500}/></label>
         </div>
         <label className="check"><input type="checkbox" name="reference" required/>
           Сверил исходные данные. X задан в нос от AP, Y вправо, Z вверх от BL.</label>

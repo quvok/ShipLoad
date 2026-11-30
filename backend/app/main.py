@@ -34,6 +34,7 @@ from app.schemas.vessel import VesselCreate, VesselRead, VesselType
 from app.services.booklet_model import build_booklet_model
 from app.services.hydrostatic_table_extractor import extract_hydrostatic_tables
 from app.services.pdf_table_extractor import extract_pdf_tables
+from app.services.tank_calibration import read_calibration, resolve_sounding
 from app.services.vessel_document_extractor import (
     build_extraction_report,
     extract_principal_particulars,
@@ -61,7 +62,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["Content-Type"],
 )
 
@@ -441,11 +442,13 @@ def get_stability_estimate(
     lightships = [item for item in condition.items if item.kind == "lightship"]
     if len(lightships) != (0 if request.include_booklet_lightship else 1):
         raise HTTPException(status_code=422, detail="Укажите ровно один источник массы порожнего судна.")
-    has_tanks = any(item.tank_id for item in condition.items)
-    if (has_tanks or request.free_surface_moment_tm is not None) and (
+    declared_tanks = [item for item in condition.items if item.tank_id]
+    snapshots = [item.sounding_snapshot for item in declared_tanks if item.sounding_snapshot]
+    needs_manual_fsm = len(snapshots) != len(declared_tanks)
+    if (needs_manual_fsm or request.free_surface_moment_tm is not None) and (
         request.free_surface_moment_tm is None or not (request.free_surface_source or "").strip()
     ):
-        raise HTTPException(status_code=422, detail="Нужен суммарный момент свободных поверхностей и его источник.")
+        raise HTTPException(status_code=422, detail="Укажите момент свободных поверхностей для позиций без калибровки и его источник.")
 
     model = _get_booklet_model(document)
     if model["lbp"] is None or not model["hydrostatics"]["tables"] or model["hydrostatics"]["issues"]:
@@ -476,7 +479,7 @@ def get_stability_estimate(
         )
         gm = corrected_gm(
             displacement_t=displacement, kg_m=center["z_m"], kmt_m=drafts["kmt_m"],
-            free_surface_moments_tm=[request.free_surface_moment_tm or 0],
+            free_surface_moments_tm=[request.free_surface_moment_tm or 0, *(item["fsm_tm"] for item in snapshots)],
         )
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Не удалось рассчитать осадки и GM: {exc}") from exc
@@ -764,6 +767,55 @@ def list_tanks(
     )
 
 
+class TankCalibrationRequest(BaseModel):
+    csv_text: str = Field(min_length=1, max_length=250_000)
+    source: str = Field(min_length=3, max_length=500)
+    reference_density: float = Field(gt=0, le=3, allow_inf_nan=False)
+    trim_m: float = Field(ge=-20, le=20, allow_inf_nan=False)
+    confirmed_coordinates: Literal[True]
+
+
+def _vessel_tank(session: Session, vessel_id: str, tank_id: str) -> TankRecord:
+    tank = session.get(TankRecord, tank_id)
+    if tank is None or tank.vessel_id != vessel_id:
+        raise HTTPException(status_code=404, detail="Танк судна не найден.")
+    return tank
+
+
+@app.get("/api/v1/vessels/{vessel_id}/tanks/{tank_id}/calibration", tags=["tanks"])
+def get_tank_calibration(
+    vessel_id: str,
+    tank_id: str,
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    tank = _vessel_tank(session, vessel_id, tank_id)
+    return {"calibration": tank.calibration}
+
+
+@app.put("/api/v1/vessels/{vessel_id}/tanks/{tank_id}/calibration", tags=["tanks"])
+def update_tank_calibration(
+    vessel_id: str,
+    tank_id: str,
+    request: TankCalibrationRequest,
+    session: Annotated[Session, Depends(get_session)],
+) -> dict[str, object]:
+    tank = _vessel_tank(session, vessel_id, tank_id)
+    try:
+        table = read_calibration(
+            request.csv_text, source=request.source.strip(), reference_density=request.reference_density,
+            trim_m=request.trim_m,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if len(table["source"]) < 3:
+        raise HTTPException(status_code=422, detail="Укажите источник калибровки.")
+    if tank.nominal_capacity_m3 is not None and table["rows"][-1][1] > tank.nominal_capacity_m3:
+        raise HTTPException(status_code=422, detail="Объём в таблице превышает вместимость в реестре.")
+    tank.calibration = table
+    session.commit()
+    return {"calibration": table}
+
+
 def _condition_summary(record: LoadingConditionRecord) -> dict[str, object]:
     return {
         "id": record.id,
@@ -793,6 +845,15 @@ def create_loading_condition(
         "fresh_water": "fresh_water",
         "lubricating_oil": "lubricating_oil",
     }
+    convention = condition.coordinate_convention or vessel.coordinate_convention
+    if any(item.sounding is not None for item in condition.items):
+        axes = convention.model_dump(mode="json") if condition.coordinate_convention else convention or {}
+        if tuple(axes.get(f"{axis}_axis_direction") for axis in ("x", "y", "z")) != (
+            "positive_forward", "positive_starboard", "positive_up",
+        ):
+            raise HTTPException(status_code=422, detail="Для замера используйте координаты AP / правый борт / BL.")
+    snapshots = {}
+    tank_ids = [item.tank_id for item in condition.items if item.tank_id is not None]
     for item in condition.items:
         if item.tank_id is None:
             continue
@@ -808,6 +869,14 @@ def create_loading_condition(
                 status_code=422,
                 detail=f"Тип танка не соответствует типу нагрузки {item.item_id}",
             )
+
+        if item.sounding is not None:
+            if tank_ids.count(item.tank_id) != 1 or not tank.calibration:
+                raise HTTPException(status_code=422, detail="Для замера нужна калибровка и одна позиция на танк.")
+            try:
+                snapshots[item.item_id] = resolve_sounding(tank.calibration, **item.sounding.model_dump())
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"Танк {tank.tank_code}: {exc}") from exc
 
     record = LoadingConditionRecord(
         vessel_id=condition.vessel_id,
@@ -825,12 +894,14 @@ def create_loading_condition(
             item_id=item.item_id,
             description=item.description,
             kind=item.kind.value,
-            mass_kg=item.mass_kg,
-            position=item.position.model_dump(mode="json") if item.position else None,
+            mass_kg=snapshot["mass_kg"] if snapshot else item.mass_kg,
+            position=snapshot["position"] if snapshot else item.position.model_dump(mode="json") if item.position else None,
             tank_id=item.tank_id,
             source_reference=item.source_reference,
+            sounding_snapshot=snapshot,
         )
         for item in condition.items
+        for snapshot in [snapshots.get(item.item_id)]
     ]
     session.add(record)
     session.commit()
@@ -876,6 +947,7 @@ def get_loading_condition(
             "mass_kg": item.mass_kg,
             "position": item.position,
             "tank_id": item.tank_id,
+            "sounding_snapshot": item.sounding_snapshot,
             "source_reference": item.source_reference,
         }
         for item in record.items

@@ -1,3 +1,4 @@
+import { CalibrationEditor, SoundingFields } from "./Calibration";
 import { BookletTanks } from "./BookletTanks";
 import { StabilityPanel } from "./StabilityPanel";
 import { useEffect, useState, type FormEvent } from "react";
@@ -53,6 +54,7 @@ export function Tanks({ vessel }: { vessel: Vessel }) {
   return <div className="split-grid">
     <section className="card card-body">
       <h2>Реестр танков</h2>
+      <CalibrationEditor vesselId={vessel.id} tanks={tanks ?? []}/>
       <BookletTanks vesselId={vessel.id} registered={tanks ?? []} onAdded={tank => setTanks(current => [...(current ?? []), tank])}/>
       {tanks?.length === 0 && <p className="muted">Добавьте танк, чтобы выбрать его при заполнении балласта, топлива или запасов воды.</p>}
       {!tanks && !error && <p className="muted" role="status">Загружаем данные…</p>}
@@ -119,13 +121,23 @@ function ConditionForm({ vessel, tanks, revisions, openTanks, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [includeConvention, setIncludeConvention] = useState(false);
+  const [soundingRows, setSoundingRows] = useState<Record<number, boolean>>({});
+  const [tankByRow, setTankByRow] = useState<Record<number, string>>({});
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
     const data = new FormData(event.currentTarget);
+    if (rows.some(({ id, kind }) => liquidKinds[kind] && soundingRows[id] && !data.get(`calibration_${id}`))) {
+      setError("Для введённого замера дождитесь калибровки или выберите ручную массу.");
+      return;
+    }
     const items = rows.map(({ id, kind }) => ({
       item_id: String(id), kind, description: value(data, `name_${id}`),
-      mass_kg: Number(value(data, `mass_${id}`)) * 1000,
+      mass_kg: data.get(`calibration_${id}`) ? null : Number(value(data, `mass_${id}`)) * 1000,
+      sounding: data.get(`calibration_${id}`) ? {
+        revision: value(data, `calibration_${id}`), sounding_m: Number(value(data, `sounding_${id}`)),
+        density: Number(value(data, `density_${id}`)), trim_m: Number(value(data, `trim_${id}`)),
+      } : null,
       source_reference: value(data, `source_${id}`),
       tank_id: liquidKinds[kind] ? value(data, `tank_${id}`) : null,
       position: !value(data, `position_${id}`) ? null : {
@@ -172,15 +184,25 @@ function ConditionForm({ vessel, tanks, revisions, openTanks, onSaved }: {
         <label>Категория<select value={kind} onChange={event => {
           const nextKind = event.target.value;
           setRows(current => current.map(item => item.id === id ? { id, kind: nextKind } : item));
+          setTankByRow(current => ({ ...current, [id]: "" }));
+          setSoundingRows(current => ({ ...current, [id]: false }));
         }}>{choices(loadKinds)}</select></label>
         <label>Описание<input name={`name_${id}`} required maxLength={240} placeholder={loadKinds[kind]}/></label>
-        <label>Масса, т<input name={`mass_${id}`} type="number" min="0.000001" max="1000000" step="any" required/></label>
-        <label>Источник массы<input name={`source_${id}`} required minLength={3} maxLength={500} placeholder="Документ и страница"/></label>
-        {liquidKinds[kind] ? <label className="wide">Танк<select name={`tank_${id}`} required defaultValue="" key={kind}>
+        {!soundingRows[id] && <label>Масса, т<input name={`mass_${id}`} type="number" min="0.000001" max="1000000" step="any" required/></label>}
+        <label>Источник массы или замера<input name={`source_${id}`} required minLength={3} maxLength={500} placeholder="Документ и страница"/></label>
+        {liquidKinds[kind] ? <label className="wide">Танк<select name={`tank_${id}`} required value={tankByRow[id] ?? ""} onChange={event => {
+          const chosen = event.target.value;
+          setTankByRow(current => ({ ...current, [id]: chosen }));
+        }}>
           <option value="">Выберите танк</option>{tanks.filter(tank => tank.tank_type === kind).map(tank =>
             <option key={tank.id} value={tank.id}>{tank.tank_code} · {tank.name}</option>)}</select>
           {!tanks.some(tank => tank.tank_type === kind) && <button type="button" className="link" onClick={openTanks}>Открыть реестр танков</button>}</label> : null}
-        <PositionFields key={kind} id={id} optional={Boolean(liquidKinds[kind])}/>
+        {liquidKinds[kind] && <label className="check"><input type="checkbox" checked={Boolean(soundingRows[id])} onChange={event => {
+          const checked = event.target.checked;
+          setSoundingRows(current => ({ ...current, [id]: checked }));
+        }}/>Ввести замер по калибровочной таблице</label>}
+        {soundingRows[id] ? <SoundingFields key={tankByRow[id]} vesselId={vessel.id} tankId={tankByRow[id] ?? ""} row={id}/>
+          : <PositionFields key={kind} id={id} optional={Boolean(liquidKinds[kind])}/>} 
       </div>
       {rows.length > 1 && <button type="button" className="button quiet" onClick={() => setRows(current => current.filter(item => item.id !== id))}>Удалить позицию</button>}
     </fieldset>)}

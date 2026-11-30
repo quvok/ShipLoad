@@ -51,7 +51,7 @@ export type Tank = {
 export type Condition = { id: string; name: string; item_count: number; vessel_data_revision: string };
 export type ConditionDetail = Condition & { notes: string | null; coordinate_convention: CoordinateConvention | null; items: {
   item_id: string; description: string; kind: string; mass_kg: number; source_reference: string;
-  tank_id: string | null; position: { x_m: number; y_m: number; z_m: number; position_source: string } | null;
+  tank_id: string | null; sounding_snapshot?: { fsm_tm: number } | null; position: { x_m: number; y_m: number; z_m: number; position_source: string } | null;
 }[] };
 export type Summary = {
   mass_kg: number; mass_by_kind_kg: Record<string, number>;
